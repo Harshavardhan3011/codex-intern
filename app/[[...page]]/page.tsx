@@ -1,11 +1,15 @@
-import Image from "next/image";
 import Link from "next/link";
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import {
   ArrowDownRight, ArrowRight, Bell, BookOpen, CalendarDays, ClipboardList,
   CodeXml, FolderKanban, GraduationCap, LayoutDashboard, Video,
 } from "lucide-react";
 import { assignments, attendance, classes, intern, lessons, projects } from "../../lib/preview";
+import { Access, Brand } from "../access";
+import { signOut } from "../login/actions";
+import { portalMode } from "../../lib/config";
+import { activeEnrollment } from "../../lib/enrollment";
+import { sessionClient, verifiedSession } from "../../lib/session";
 
 export const dynamic = "force-dynamic";
 
@@ -36,13 +40,6 @@ const details = [
   ["Start date", intern.start], ["End date", intern.end], ["Mode", "Remote"],
   ["Mentor", intern.mentor], ["Status", "Active"],
 ];
-
-function Brand() {
-  return <Link className="brand" href="/">
-    <Image src="/brand/codexa-logo.png" alt="" width={40} height={40} priority />
-    <span>CODEXA <strong>INTERN</strong></span>
-  </Link>;
-}
 
 function SectionLink({ href, children }: { href: string; children: React.ReactNode }) {
   return <Link className="text-link" href={href}>{children}<ArrowRight size={15} aria-hidden /></Link>;
@@ -91,27 +88,54 @@ function Overview() {
   </>;
 }
 
+function Profile({ rows }: { rows: string[][] }) {
+  return <dl className="panel detail-list">
+    {rows.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
+  </dl>;
+}
+
+function batchDate(date: string | null) {
+  if (!date || !Number.isFinite(Date.parse(date))) return "To be announced";
+  return new Intl.DateTimeFormat("en-IN", { dateStyle: "medium", timeZone: "Asia/Kolkata" }).format(new Date(date));
+}
+
 export default async function Page({ params }: { params: Promise<{ page?: string[] }> }) {
   const { page = [] } = await params;
   const slug = page[0] ?? "";
   const current = sections.flatMap(({ links }) => links).find((link) => link.slug === slug);
   if (page.length > 1 || !current) notFound();
 
-  if (process.env.NODE_ENV !== "development") {
+  const mode = portalMode();
+  if (mode === "disabled") {
     if (slug) notFound();
-    return <main className="access panel">
-      <Brand />
-      <h1>Intern access</h1>
-      <p>Portal access is pending centralized CodeXa sign-in integration.</p>
-      <a className="text-link" href="mailto:internship@codxa-agency.online">Contact internship support <ArrowRight size={16} aria-hidden /></a>
-    </main>;
+    return <Access title="Intern access"><p>Portal access is currently unavailable.</p></Access>;
   }
 
+  let enrollment: Awaited<ReturnType<typeof activeEnrollment>> = null;
+  if (mode === "live") {
+    const client = await sessionClient();
+    const session = client && await verifiedSession(client).catch(() => null);
+    if (!session) return <Access title="Intern access"><p>Sign-in is currently unavailable.</p></Access>;
+    if (session.kind !== "verified") redirect("/login");
+    try {
+      enrollment = await activeEnrollment(session.id);
+    } catch {
+      return <Access title="Intern access"><p>We couldn’t load your enrollment. Try again shortly.</p></Access>;
+    }
+    if (!enrollment) return <Access title="Intern access">
+      <p>Your CodeXa account needs an approved, active internship enrollment.</p>
+      <form action={signOut}><button className="text-link">Sign out</button></form>
+    </Access>;
+    if (slug && slug !== "internship") notFound();
+  }
+
+  const name = enrollment?.name ?? intern.name;
+  const initials = name.split(/\s+/).slice(0, 2).map(word => Array.from(word)[0]).join("").toUpperCase();
   return <div className="workspace">
     <a className="skip" href="#content">Skip to content</a>
     <aside className="sidebar">
       <Brand />
-      <nav aria-label="Intern workspace">{sections.map(({ label, links }) => (
+      <nav aria-label="Intern workspace">{(enrollment ? sections.slice(0, 1) : sections).map(({ label, links }) => (
         <div className="nav-group" key={label}>
           <p>{label}</p>
           {links.map(({ slug: href, title, icon: Icon }) => (
@@ -121,21 +145,27 @@ export default async function Page({ params }: { params: Promise<{ page?: string
           ))}
         </div>
       ))}</nav>
-      <a className="ide" href="https://ide.codxa-agency.online">
+      {!enrollment && <a className="ide" href="https://ide.codxa-agency.online">
         <CodeXml size={18} aria-hidden /> Open CodeXa IDE <ArrowDownRight size={15} aria-hidden />
-      </a>
+      </a>}
     </aside>
     <div className="main-column">
       <header className="topbar">
         <p>{current.title}</p>
-        <div><span>Local preview · Sample data</span><span className="avatar" aria-label={intern.name}>AR</span></div>
+        <div>{enrollment ? <form action={signOut}><button className="text-link">Sign out</button></form>
+          : <span>Local preview · Sample data</span>}<span className="avatar" aria-label={name}>{initials}</span></div>
       </header>
       <main id="content" className="content">
-        {slug === "" ? <Overview /> : <>
+        {enrollment ? <>
+          <h1 className="page-title">{slug ? current.title : `Welcome, ${name}`}</h1>
+          <Profile rows={[
+            ["Intern ID", enrollment.id], ["Domain", enrollment.domain], ["Batch", enrollment.batch],
+            ["Start date", batchDate(enrollment.start)], ["End date", batchDate(enrollment.end)],
+            ["Mentor", enrollment.mentor || "To be announced"], ["Mode", "Remote"], ["Status", "Active"],
+          ]} />
+        </> : slug === "" ? <Overview /> : <>
           <h1 className="page-title">{current.title}</h1>
-          {slug === "internship" ? <dl className="panel detail-list">
-            {details.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
-          </dl> : <ActivityList items={activity[slug as keyof typeof activity]} />}
+          {slug === "internship" ? <Profile rows={details} /> : <ActivityList items={activity[slug as keyof typeof activity]} />}
         </>}
       </main>
     </div>
